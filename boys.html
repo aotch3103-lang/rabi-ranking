@@ -225,36 +225,99 @@ function candidates(type, mk){
 var nameOf = function(id){ var p = S.players.filter(function(x){ return x.id === id; })[0]; return p ? p.jan : '？'; };
 function f1(v){ return (Math.floor(v * 10 + 1e-9) / 10).toFixed(1).replace(/\.0$/, ''); }
 
-/* ---------- 目安のオッズ（受付中だけ。今の成績とのこり日数から、ざっくり計算。配当には使わない） ---------- */
-function remainRate(mk){
-  var bd = (S.data && S.data.businessDate) || businessDate(), bm = bd.slice(0,7);
-  if (bm < mk) return 1; if (bm > mk) return 0;
-  var a = mk.split('-').map(Number), dim = new Date(a[0], a[1], 0).getDate();
-  return Math.max(0, (dim - Number(bd.slice(8,10))) / dim);
+/* ---------- 目安のオッズ（受付中だけ。配当には使わない） ----------
+   ★12/3 新しい出し方：ラビ王ランキングの前の月までの成績を1日ずつ並べなおして、
+     「◯日目にこの差なら、最後にどのくらい1位になったか」に合うように決める（5〜11月の成績で調べた値がはじめの値）
+   ・画面を開いた日に1回だけ、前の月までの成績で合わせなおす（そのスマホに1日おぼえておく）
+   ・まだ遊んでいない人（今月0ゲーム）は、ほとんど1位にならないので、とても小さく数える */
+var ODDS_FIT = {tan: {a: 0.7, b: 0.3, c: 0.01}, mk: {t0: 0.5, t1: 0.5, k: 0.5, c0: 0.1}, months: 7, from: '2026-05', to: '2026-11'};
+try { var ofs = JSON.parse(localStorage.getItem('boys-odds-fit') || 'null'); if (ofs && ofs.fit && ofs.fit.tan) ODDS_FIT = ofs.fit; } catch(e){}
+function daysIn(mk){ var a = mk.split('-').map(Number); return new Date(a[0], a[1], 0).getDate(); }
+// 成績が入っている日数（今日の分は営業が終わってから入るので、前の日まで）
+function dataDays(mk){
+  var bd = (S.data && S.data.businessDate) || businessDate(), bm = bd.slice(0,7), dim = daysIn(mk);
+  if (bm < mk) return 0; if (bm > mk) return dim;
+  return Math.max(0, Math.min(dim, Number(bd.slice(8,10)) - 1));
 }
-function guideWeights(type, mk){
-  var r = remainRate(mk), rule = ruleFor(mk), list = candidates(type, mk), score = {}, act = {}, temp;
-  if (type === 'tan'){
-    var rk = rankingOf(mk, S.rec); rk.forEach(function(p){ score[p.id] = p.points; });
-    // その月のポイントのたまり方（1日あたり）× のこり日数 で、これからどのくらい差が動くかを見る
-    var a = mk.split('-').map(Number), dim = new Date(a[0], a[1], 0).getDate();
-    var gone = Math.max(1, Math.round(dim * (1 - r)));
-    var top = Math.max.apply(null, [0].concat(rk.map(function(p){ return Math.abs(p.points); })));
-    var pace = Math.max(3, top / gone);
-    temp = 2 + 0.6 * pace * dim * r;  // 月のはじめは逆転しやすい、月末は今の順位がほぼそのまま
-  } else {
-    list.forEach(function(p){ var st = stats(p.id, S.rec, rule); score[p.id] = st.yakuman; act[p.id] = st.games; });
-    temp = 0.4 + 1.6 * r;
-  }
-  var mx = Math.max.apply(null, [0].concat(list.map(function(p){ return score[p.id] || 0; })));
+// sc[id] = {s: ポイント（まんキンは役満の回数）, g: ゲーム数}
+function tanW(list, sc, d, dim, P){
+  var top = 0; list.forEach(function(p){ var v = (sc[p.id] || {}).s || 0; if (v > top) top = v; });
+  var pace = Math.max(3, top / Math.max(1, d)), T = 1 + P.a * pace * Math.pow(Math.max(0, dim - d), P.b);
   var w = {}, sum = 0;
-  list.forEach(function(p){
-    var x = Math.exp(((score[p.id] || 0) - mx) / temp);
-    if (type === 'mankin') x *= (act[p.id] || 0) + 3;   // たくさん打っている人ほど役満が出やすい
-    w[p.id] = x; sum += x;
-  });
+  list.forEach(function(p){ var x = sc[p.id] || {s: 0, g: 0}, v = Math.exp(((x.s || 0) - top) / T) * (x.g > 0 ? 1 : P.c); w[p.id] = v; sum += v; });
   return {w: w, sum: sum};
 }
+function mkW(list, sc, d, dim, P){
+  var top = 0; list.forEach(function(p){ var v = (sc[p.id] || {}).s || 0; if (v > top) top = v; });
+  var T = P.t0 + P.t1 * Math.max(0, dim - d) / dim, w = {}, sum = 0;
+  list.forEach(function(p){ var x = sc[p.id] || {s: 0, g: 0}, v = Math.exp(((x.s || 0) - top) / T) * ((x.g || 0) + P.k) * (x.g > 0 ? 1 : P.c0); w[p.id] = v; sum += v; });
+  return {w: w, sum: sum};
+}
+function guideWeights(type, mk){
+  var list = candidates(type, mk), sc = {}, d = dataDays(mk), dim = daysIn(mk);
+  if (type === 'tan'){
+    rankingOf(mk, S.rec).forEach(function(p){ sc[p.id] = {s: p.points, g: p.games}; });
+    return tanW(list, sc, d, dim, ODDS_FIT.tan);
+  }
+  var rule = ruleFor(mk);
+  list.forEach(function(p){ var st = stats(p.id, S.rec, rule); sc[p.id] = {s: st.yakuman, g: st.games}; });
+  return mkW(list, sc, d, dim, ODDS_FIT.mk);
+}
+
+/* ---------- 目安のオッズを、前の月までの成績で合わせなおす（1日1回） ---------- */
+function dayNo(k){ var m = String(k).match(/(\d+)\D*$/); return m ? Number(m[1]) : 0; }
+function fitOdds(){
+  var today = businessDate(), saved = null;
+  try { saved = JSON.parse(localStorage.getItem('boys-odds-fit') || 'null'); } catch(e){}
+  if (saved && saved.day === today) return;
+  var ms = []; for (var i = 1; i <= 12; i++) ms.push(shiftMonth(S.thisMonth, -i));
+  Promise.all(ms.map(function(m){ return getJson(RANK_GAS_URL, {action: 'getRecords', month: m}).then(function(r){ return {m: m, rec: (r && r.records) || {}}; }).catch(function(){ return {m: m, rec: {}}; }); }))
+    .then(function(all){
+      var months = all.filter(function(x){ return Object.keys(x.rec).length > 0; });
+      if (months.length < 3) return;   // 3か月より少ないときは、はじめの値のまま
+      var obsT = [], obsM = [];
+      months.forEach(function(x){
+        var mk = x.m, dim = daysIn(mk), rule = ruleFor(mk), tl = candidates('tan', mk), ml = candidates('mankin', mk);
+        // 1日ごとの増え方
+        var inc = {};
+        Object.keys(x.rec).forEach(function(pid){
+          var a = inc[pid] = []; for (var dd = 0; dd <= dim; dd++) a.push([0, 0, 0]);
+          var days = x.rec[pid] || {};
+          Object.keys(days).forEach(function(k){
+            var n = dayNo(k), r = days[k]; if (n < 1 || n > dim) return;
+            a[n][0] += (r.first||0)*rule.first + (r.second||0)*rule.second + (r.third||0)*rule.third + (r.tobi||0)*rule.tobi + (r.yakuman||0)*(rule.yakuman||0);
+            a[n][1] += (r.first||0) + (r.second||0) + (r.third||0);
+            a[n][2] += (r.yakuman||0);
+          });
+        });
+        var cum = {}; Object.keys(inc).forEach(function(pid){ var c = [0,0,0]; cum[pid] = inc[pid].map(function(v){ c = [c[0]+v[0], c[1]+v[1], c[2]+v[2]]; return c; }); });
+        var fin = function(pid){ return cum[pid] ? cum[pid][dim] : [0,0,0]; };
+        var rk = tl.filter(function(p){ return fin(p.id)[1] > 0; }).sort(function(a, b){ return fin(b.id)[0] - fin(a.id)[0] || fin(b.id)[1] - fin(a.id)[1]; });
+        var maxY = 0; ml.forEach(function(p){ maxY = Math.max(maxY, fin(p.id)[2]); });
+        var mkWin = maxY > 0 ? ml.filter(function(p){ return fin(p.id)[2] === maxY; }).map(function(p){ return p.id; }) : [];
+        for (var d = 1; d <= Math.min(20, dim - 1); d++){
+          var st = {}, sm = {};
+          Object.keys(cum).forEach(function(pid){ var c = cum[pid][d]; st[pid] = {s: c[0], g: c[1]}; sm[pid] = {s: c[2], g: c[1]}; });
+          if (rk.length) obsT.push({list: tl, sc: st, d: d, dim: dim, win: rk[0].id});
+          if (mkWin.length) obsM.push({list: ml, sc: sm, d: d, dim: dim, win: mkWin});
+        }
+      });
+      var loss = function(obs, fn, P){ var L = 0; obs.forEach(function(o){ var g = fn(o.list, o.sc, o.d, o.dim, P), p = 0; [].concat(o.win).forEach(function(id){ p += (g.w[id] || 0); }); L -= Math.log(Math.max(1e-9, p / g.sum)); }); return L; };
+      var best = function(obs, fn, grid, now){ var b = now, bl = loss(obs, fn, now); grid.forEach(function(P){ var l = loss(obs, fn, P); if (l < bl){ bl = l; b = P; } }); return b; };
+      var gT = [], gM = [];
+      [0.25, 0.35, 0.5, 0.7, 1, 1.4].forEach(function(a){ [0.3, 0.5, 0.7].forEach(function(b){ [0.01, 0.03, 0.1].forEach(function(c){ gT.push({a: a, b: b, c: c}); }); }); });
+      [0.3, 0.5, 0.8].forEach(function(t0){ [0.5, 1, 1.6].forEach(function(t1){ [0.5, 3].forEach(function(k){ [0.01, 0.1, 1].forEach(function(c0){ gM.push({t0: t0, t1: t1, k: k, c0: c0}); }); }); }); });
+      var keys = months.map(function(x){ return x.m; }).sort();
+      var fit = {tan: obsT.length ? best(obsT, tanW, gT, ODDS_FIT.tan) : ODDS_FIT.tan, mk: obsM.length ? best(obsM, mkW, gM, ODDS_FIT.mk) : ODDS_FIT.mk,
+        months: months.length, from: keys[0], to: keys[keys.length - 1]};
+      var changed = JSON.stringify(fit) !== JSON.stringify(ODDS_FIT);
+      ODDS_FIT = fit;
+      try { localStorage.setItem('boys-odds-fit', JSON.stringify({day: today, fit: fit})); } catch(e){}
+      if (changed) render();
+    })
+    .catch(function(e){ console.error(e); });
+}
+function fitNote(){ return ODDS_FIT.from ? '（' + mOf(ODDS_FIT.from) + '月〜' + mOf(ODDS_FIT.to) + '月の' + ODDS_FIT.months + 'か月分の成績で、毎日合わせなおしているよ）' : ''; }
 function guideOdds(type, mk){
   if (type === 'san') return {};
   var g = guideWeights(type, mk), o = {};
@@ -545,7 +608,7 @@ function rulesHtml(d){
     sec('ポイントとうさ券', (d.startPoints ? mOf(d.month) + '月は、ママから' + d.startPoints + 'Pプレゼント！ それとガチャで当てたポイントで賭けられるよ。' : 'ガチャで当てたポイントで賭けられるよ。') + 'うさ券は何枚でも、1枚に何Pでも賭けられるよ。締め切りのあとにガチャで当たったポイントは、次の月に使えるよ。<b>使わなかったポイントは月末に消えるよ（持ちこしなし）。</b>' + (d.startPoints ? '賭けるときは、ガチャのポイントから先に使うよ。' : '')) +
     sec('賭け方は3つ', '単勝：ラビ王ランキングの1位を当てる<br>3連単：1位→2位→3位を順番どおり当てる<br>まんキン単勝：その月いちばん役満を出す人を当てる（ママ・店長・BOYSも入るよ）') +
     sec('配当のしくみ', '賭け方ごとに別々の箱。当たった人は、自分の賭け方の箱のポイントだけを、賭けたポイントの割合で分けるよ。ほかの賭け方で外れたポイントは回ってこない。だれも当たらなかった箱のポイントはなくなるよ。まんキンが2人以上のときは、箱を人数で分けて山分け。') +
-    sec('目安のオッズ', '受付中は、今のランキング（まんキンは役満の回数）とのこり日数から出した「目安」の倍率が見られるよ。3連単は、1位・2位・3位を選んだ組み合わせの分だけ出るよ。ほかの子がどう賭けたかは入っていないから、ほんとの配当とはちがうこともあるよ。') +
+    sec('目安のオッズ', '受付中は、今のランキング（まんキンは役満の回数）とのこり日数から出した「目安」の倍率が見られるよ。3連単は、1位・2位・3位を選んだ組み合わせの分だけ出るよ。ほかの子がどう賭けたかは入っていないから、ほんとの配当とはちがうこともあるよ。' + fitNote()) +
     sec('オッズと発表', '締め切り（ふだんは15日の営業終了）までは、ほかの人のうさ券は秘密。締め切りの次の日にオッズ発表。月末（ママが最終営業日を決めたときは、その日）に全員のうさ券をオープン！') +
     sec('優勝とボーナス', '月末に、うさ券で当てたポイントがいちばん多い人が優勝' + (d.startPoints ? '（ママからの' + d.startPoints + 'Pのあまりも入るよ）' : '') + '。うさ券を1枚も買わなかった人は優勝できないよ。ボーナス2,000円を優勝した人で山分け。ママとめぐは名誉の優勝だよ。') +
     '</div>';
@@ -667,7 +730,7 @@ function onAct(a){
     ask('この結果で確定する？', function(){ act(function(){ return post({action: 'setHall', adminPin: S.adminPin, month: S.month, winners: res.winners.map(function(w){ return w.name; }), points: res.winners.length ? res.winners[0].final : null, bonus: res.bonus}).then(function(){ toast('確定しました！'); return load().then(function(){ S.view = 'admin'; render(); }); }); }); });
   }
 }
-load();
+load().then(function(){ fitOdds(); });
 </script>
 </body>
 </html>
