@@ -426,7 +426,10 @@ function settle(bets, rk, mk){
 var S = {month: businessDate().slice(0,7), thisMonth: businessDate().slice(0,7), players: [], pointRules: [], boyMonths: [], data: null, rec: {}, me: null, pin: '', myBets: [],
   wallet: null, today: null, later: 0, tickets: [], drawing: false,
   form: {type: 'tan', picks: ['','',''], points: 1}, view: 'main', admin: null, adminPin: '', err: ''};
-try { var sv = JSON.parse(sessionStorage.getItem('boys-yoso-me') || 'null'); if (sv){ S.me = sv.name; S.pin = sv.pin; } } catch(e){}
+// ★1208 ログインはそのスマホにずっとおぼえる（LINEを閉じても消えない）。前の版（sessionStorage）の分も引きつぐ
+var ME_KEY = 'boys-yoso-me';
+function saveMe(){ try{ localStorage.setItem(ME_KEY, JSON.stringify({name: S.me, pin: S.pin})); }catch(e){ try{ sessionStorage.setItem(ME_KEY, JSON.stringify({name: S.me, pin: S.pin})); }catch(e2){} } }
+try { var sv = JSON.parse(localStorage.getItem(ME_KEY) || sessionStorage.getItem(ME_KEY) || 'null'); if (sv && sv.name){ S.me = sv.name; S.pin = sv.pin; saveMe(); } } catch(e){}
 
 function load(){
   S.err = ''; render(true);
@@ -439,12 +442,12 @@ function load(){
         try{ S.boyMonths = JSON.parse(st.boyInPodiumMonths || '[]'); }catch(e){}
       }
       S.rec = (r[1] && r[1].records) || {}; S.data = r[2];
-      if (S.me) return post({action: 'login', month: S.month, name: S.me, pin: S.pin}).then(setMine).catch(function(){ logout(); });
+      if (S.me) return post({action: 'login', month: S.month, name: S.me, pin: S.pin}).then(setMine).catch(function(e){ if (/名前か番号/.test(e && e.message || '')){ logout(); toast('番号が変わったみたい。もう一度ログインしてね'); } });   // ★1208 電波が悪いだけのときはログアウトしない
     })
     .catch(function(e){ console.error(e); S.err = BOYS_GAS_URL.indexOf('http') === 0 ? '読み込めませんでした。少し待ってから、もう一度ためしてね' : 'boys.html の BOYS_GAS_URL に、GASのURLを貼り付けてください'; })
     .then(function(){ render(); });
 }
-function logout(){ S.me = null; S.pin = ''; S.myBets = []; S.wallet = null; S.today = null; S.later = 0; S.tickets = []; try{ sessionStorage.removeItem('boys-yoso-me'); }catch(e){} }
+function logout(){ S.me = null; S.pin = ''; S.myBets = []; S.wallet = null; S.today = null; S.later = 0; S.tickets = []; try{ localStorage.removeItem(ME_KEY); }catch(e){} try{ sessionStorage.removeItem(ME_KEY); }catch(e){} }
 function setMine(d){ S.myBets = d.bets || []; S.wallet = d.wallet || null; S.today = d.today || null; S.later = d.later || 0; S.tickets = d.tickets || []; }
 // 自分の財布：ママから（12月だけ10P）＋ガチャで当たったP − 賭けたP
 function myWallet(){
@@ -454,7 +457,7 @@ function myWallet(){
 }
 var PRIZE = {'1等': {p: 5, c: 'p1'}, '2等': {p: 3, c: ''}, '3等': {p: 1, c: ''}, 'はずれ': {p: 0, c: 'px'}};
 function ptableHtml(){
-  var winds = '<span class="winds">' + WINDS.map(function(w){ return '<img src="' + PAI[w.k] + '" alt="">'; }).join('') + '</span>';
+  var winds = '<span class="winds">' + ['ton','nan','sha','pei'].map(function(k){ return '<img src="' + PAI[k] + '" alt="">'; }).join('') + '</span>';   // ★1208 東南西北の順に並べる（WINDS の順は、前に引いた結果の牌が変わらないようにそのまま）
   return '<div class="ptable"><div class="p1">' + paiImg('1等') + '1等<b>5ポイント</b></div><div>' + paiImg('2等') + '2等<b>3ポイント</b></div><div>' + paiImg('3等') + '3等<b>1ポイント</b></div><div class="px">' + winds + 'はずれ<b>🤸</b><small>体操券</small></div></div>';
 }
 
@@ -585,7 +588,7 @@ function phaseHtml(d){
 }
 function loginHtml(d){
   if (!d.members.length) return '<div class="card"><div class="empty">まだ部員がいません。ママの設定から登録してね</div></div>';
-  return '<div class="card" id="logincard"><h3>🔑 部員ログイン</h3><div class="muted" style="margin-bottom:8px">ログインすると、ポイントガチャが引けるよ🎰</div><select id="lname"><option value="">名前をえらぶ</option>' + d.members.map(function(m){ return '<option>' + esc(m.name) + '</option>'; }).join('') + '</select>' +
+  return '<div class="card" id="logincard"><h3>🔑 部員ログイン</h3><div class="muted" style="margin-bottom:8px">ログインすると、ポイントガチャが引けるよ🎰<br>このスマホでは、次から番号なしですぐ回せるよ</div><select id="lname"><option value="">名前をえらぶ</option>' + d.members.map(function(m){ return '<option>' + esc(m.name) + '</option>'; }).join('') + '</select>' +
     '<input id="lpin" type="password" inputmode="numeric" maxlength="4" placeholder="4けたの番号" style="margin-top:8px"><button class="btn main block" style="margin-top:10px" data-a="login">ログイン</button></div>';
 }
 function myHtml(d){
@@ -755,7 +758,7 @@ function onAct(a){
     var n = document.getElementById('lname').value, p = document.getElementById('lpin').value;
     if (!n || !p){ toast('名前と番号を入れてね'); return; }
     return post({action: 'login', month: S.month, name: n, pin: p}).then(function(d){
-      S.me = d.name; S.pin = p; setMine(d); try{ sessionStorage.setItem('boys-yoso-me', JSON.stringify({name: S.me, pin: p})); }catch(e){}
+      S.me = d.name; S.pin = p; setMine(d); saveMe();
       toast('ようこそ、' + S.me + '！'); render();
     });
   });
